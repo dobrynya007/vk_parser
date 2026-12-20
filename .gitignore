@@ -1,3 +1,8 @@
-vk_wall_*/
-vk_post_*/
-vk_feed/
+# По умолчанию игнорируем всё в корне (любые папки с фото, сессии, мусор)
+/*
+
+# Разрешаем только файлы проекта
+!.gitignore
+!README.md
+!requirements.txt
+!vk_parser.py
