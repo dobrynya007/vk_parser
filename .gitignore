@@ -1,0 +1,10 @@
+# Папки со скачанными фото
+фото_тест/
+vk_album_*/
+vk_photos_*/
+
+# Системный мусор и кэш Python
+.DS_Store
+__pycache__/
+*.pyc
+.venv/
