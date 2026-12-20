@@ -23,8 +23,8 @@
 
 1. Клонируйте репозиторий и перейдите в папку проекта:
    ```bash
-   git clone https://github.com/<ваш-ник>/<имя-репозитория>.git
-   cd <имя-репозитория>
+   git clone https://github.com/dobrynya007/vk_parser.git
+    cd vk_parser
    ```
 
 2. Установите зависимости:
