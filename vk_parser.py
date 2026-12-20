@@ -1,5 +1,7 @@
+import getpass
 import os
 import re
+import sys
 import time
 import threading
 from concurrent.futures import ThreadPoolExecutor
@@ -9,6 +11,8 @@ from playwright.sync_api import sync_playwright
 
 WORKERS = 6  # оптимально, чтобы сервер ВК не разрывал соединение
 API_VERSION = "5.199"
+SESSION_FILE = ".vk_session.json"
+
 SIZE_PRIORITY = {
     "s": 1, "m": 2, "o": 3, "p": 4, "q": 5,
     "r": 6, "x": 7, "y": 8, "z": 9, "w": 10,
@@ -19,6 +23,21 @@ SPECIAL_ALBUMS = {
     "00": "wall",    # фото со стены
     "000": "saved",  # сохранённые фото
 }
+
+
+def has_saved_session() -> bool:
+    """Проверяет, есть ли на диске файл с сохранённой сессией."""
+    return os.path.isfile(SESSION_FILE)
+
+
+def clear_session() -> bool:
+    """Удаляет локальный файл с cookies и данными сессии."""
+    if has_saved_session():
+        os.remove(SESSION_FILE)
+        print(f"Сохранённая сессия ({SESSION_FILE}) удалена.")
+        return True
+    print("Сохранённой сессии не найдено — очищать нечего.")
+    return False
 
 
 def parse_vk_url(url: str) -> dict:
@@ -122,8 +141,11 @@ def parse_vk_url(url: str) -> dict:
 
 def ask_settings() -> dict:
     """Разово запрашивает параметры запуска в терминале."""
-    print("=== Настройка запуска (данные нигде не сохраняются) ===")
-    print("Поддерживаются ссылки на: альбом, стену паблика/профиля, отдельный пост или vk.com/feed\n")
+    print("=== Настройка запуска ===")
+    print("Поддерживаются ссылки на: альбом, стену паблика/профиля, отдельный пост или vk.com/feed")
+    if has_saved_session():
+        print(f"Активна сохранённая сессия ({SESSION_FILE}). Для очистки введи 'logout' или запусти с флагом --logout.")
+    print()
 
     mode_labels = {
         "album": "Альбом",
@@ -134,6 +156,10 @@ def ask_settings() -> dict:
 
     while True:
         raw_url = input("1. Вставь ссылку ВК: ").strip()
+        if raw_url.lower() == "logout":
+            clear_session()
+            print()
+            continue
         try:
             target = parse_vk_url(raw_url)
             break
@@ -194,55 +220,6 @@ def ask_settings() -> dict:
     return target
 
 
-def grab_web_token() -> tuple[str, str]:
-    """Открывает браузер для ручного входа и держит токен только в оперативной памяти."""
-    found = {"token": None, "api_host": "api.vk.com"}
-
-    def on_request(request):
-        if found["token"]:
-            return
-        if "api.vk.com/method/" in request.url or "api.vk.ru/method/" in request.url:
-            raw = (request.url or "") + "&" + (request.post_data or "")
-            match = re.search(r"access_token=([^&]+)", raw)
-            if match:
-                found["token"] = unquote(match.group(1))
-                found["api_host"] = "api.vk.ru" if "api.vk.ru" in request.url else "api.vk.com"
-
-    def on_response(response):
-        if found["token"]:
-            return
-        if "web_token" in response.url:
-            try:
-                token = response.json().get("data", {}).get("access_token")
-                if token:
-                    found["token"] = token
-                    found["api_host"] = "api.vk.ru" if "vk.ru" in response.url else "api.vk.com"
-            except Exception:
-                pass
-
-    with sync_playwright() as p:
-        browser = p.chromium.launch(headless=False)
-        page = browser.new_page()
-
-        page.goto("https://vk.com", wait_until="domcontentloaded")
-        print("\n1. Войди в свой аккаунт ВК в открывшемся окне.")
-        input("2. Когда откроется лента/страница, вернись сюда и нажми Enter...")
-
-        page.on("request", on_request)
-        page.on("response", on_response)
-
-        page.goto("https://vk.com/feed", wait_until="domcontentloaded")
-        print("Ловлю временный токен сессии (если за 5 сек не поймает — чуть пролистни ленту)...")
-
-        while not found["token"]:
-            page.wait_for_timeout(300)
-
-        browser.close()
-
-    print("Токен получен (в файл не сохраняется). Начинаю сбор ссылок...")
-    return found["token"], found["api_host"]
-
-
 def vk_api(method: str, params: dict, token: str, api_host: str):
     """Выполняет запрос к VK API и проверяет наличие ошибок."""
     url = f"https://{api_host}/method/{method}"
@@ -251,6 +228,191 @@ def vk_api(method: str, params: dict, token: str, api_host: str):
     if "error" in resp:
         raise RuntimeError(f"Ошибка VK API ({method}): {resp['error']['error_msg']}")
     return resp["response"]
+
+
+def is_valid_user_token(token: str, api_host: str) -> bool:
+    """Проверяет, что перехваченный токен принадлежит аккаунту, а не гостю."""
+    try:
+        data = vk_api("users.get", {}, token, api_host)
+        return isinstance(data, list) and len(data) > 0
+    except Exception:
+        return False
+
+
+def attach_token_listeners(page, candidates: list, seen_tokens: set):
+    """Подключает перехват токена из сетевых запросов и ответов браузера."""
+    def add_candidate(token: str, api_host: str):
+        if token and token not in seen_tokens:
+            seen_tokens.add(token)
+            candidates.append((token, api_host))
+
+    def on_request(request):
+        if "api.vk.com/method/" in request.url or "api.vk.ru/method/" in request.url:
+            raw = (request.url or "") + "&" + (request.post_data or "")
+            match = re.search(r"access_token=([^&]+)", raw)
+            if match:
+                host = "api.vk.ru" if "api.vk.ru" in request.url else "api.vk.com"
+                add_candidate(unquote(match.group(1)), host)
+
+    def on_response(response):
+        if "web_token" in response.url:
+            try:
+                token = response.json().get("data", {}).get("access_token")
+                if token:
+                    host = "api.vk.ru" if "vk.ru" in response.url else "api.vk.com"
+                    add_candidate(token, host)
+            except Exception:
+                pass
+
+    page.on("request", on_request)
+    page.on("response", on_response)
+
+
+def grab_token_from_saved_session() -> tuple[str, str] | None:
+    """Пытается получить токен в фоне (headless), используя сохранённые cookies."""
+    if not has_saved_session():
+        return None
+
+    print("Пробую получить токен по сохранённой сессии в фоновом режиме...")
+    candidates = []
+    seen_tokens = set()
+
+    try:
+        with sync_playwright() as p:
+            browser = p.chromium.launch(headless=True)
+            context = browser.new_context(storage_state=SESSION_FILE)
+            page = context.new_page()
+
+            attach_token_listeners(page, candidates, seen_tokens)
+            page.goto("https://vk.com/feed", wait_until="domcontentloaded", timeout=20000)
+
+            deadline = time.time() + 12
+            while time.time() < deadline:
+                page.wait_for_timeout(300)
+
+                if any(marker in page.url for marker in ("/login", "id.vk.")):
+                    browser.close()
+                    return None
+
+                while candidates:
+                    cand_token, cand_host = candidates.pop(0)
+                    if is_valid_user_token(cand_token, cand_host):
+                        context.storage_state(path=SESSION_FILE)
+                        browser.close()
+                        print("Сессия активна, токен получен без открытия браузера!")
+                        return cand_token, cand_host
+
+            browser.close()
+    except Exception as e:
+        print(f"Не удалось использовать сохранённую сессию: {e}")
+
+    return None
+
+
+def grab_web_token_manual(save_session: bool = False) -> tuple[str, str]:
+    """Открывает браузер для ручного входа и при желании сохраняет cookies."""
+    candidates = []
+    seen_tokens = set()
+
+    with sync_playwright() as p:
+        browser = p.chromium.launch(headless=False)
+        context = browser.new_context()
+        page = context.new_page()
+
+        page.goto("https://vk.com", wait_until="domcontentloaded")
+        print("\n1. Войди в свой аккаунт ВК в открывшемся окне.")
+        input("2. Когда откроется лента/страница, вернись сюда и нажми Enter...")
+
+        attach_token_listeners(page, candidates, seen_tokens)
+        page.goto("https://vk.com/feed", wait_until="domcontentloaded")
+        print("Ловлю временный токен сессии (если за 5 сек не поймает — чуть пролистни ленту)...")
+
+        while True:
+            page.wait_for_timeout(300)
+            while candidates:
+                cand_token, cand_host = candidates.pop(0)
+                if is_valid_user_token(cand_token, cand_host):
+                    if save_session:
+                        context.storage_state(path=SESSION_FILE)
+                        print(f"Сессия сохранена в '{SESSION_FILE}' (очистка: --logout или через меню).")
+                    else:
+                        print("Токен получен (в файл не сохраняется).")
+                    browser.close()
+                    return cand_token, cand_host
+
+
+def get_auth_token(settings: dict) -> tuple[str, str]:
+    """Предлагает выбрать способ авторизации: сохранённая сессия, браузер или сервисный ключ."""
+    mode = settings["mode"]
+    service_allowed = mode != "feed" and settings.get("album_id") != "saved"
+
+    while True:
+        saved = has_saved_session()
+        print("\n=== Авторизация ===")
+
+        options = {}
+        num = 1
+
+        if saved:
+            print(f"{num}. Использовать сохранённую сессию ({SESSION_FILE}) [Enter]")
+            options[str(num)] = "saved"
+            default_choice = str(num)
+            num += 1
+        else:
+            default_choice = "1"
+
+        browser_hint = " [Enter]" if not saved else ""
+        print(f"{num}. Войти через браузер{browser_hint}")
+        options[str(num)] = "browser"
+        num += 1
+
+        if service_allowed:
+            print(f"{num}. Ввести сервисный ключ доступа (без браузера, только открытые страницы)")
+            options[str(num)] = "service"
+            num += 1
+        else:
+            print("   (Сервисный ключ недоступен для личной ленты и «Сохранённых фото»)")
+
+        if saved:
+            print(f"{num}. Очистить сохранённую сессию (выйти из аккаунта)")
+            options[str(num)] = "clear"
+
+        choice = input("Выбери вариант: ").strip() or default_choice
+        action = options.get(choice)
+
+        if action == "clear":
+            clear_session()
+            continue
+
+        if action == "saved":
+            result = grab_token_from_saved_session()
+            if result:
+                return result
+            print("Сохранённая сессия истекла или недействительна. Удаляю старую и открываю браузер...")
+            clear_session()
+            return grab_web_token_manual(save_session=True)
+
+        if action == "browser":
+            save_ans = input("Сохранить cookies для следующих запусков без входа? (y/N): ").strip().lower()
+            save_session = save_ans in ("y", "yes", "д", "да")
+            return grab_web_token_manual(save_session=save_session)
+
+        if action == "service":
+            env_token = os.environ.get("VK_SERVICE_TOKEN", "").strip()
+            if env_token:
+                use_env = input("Найден ключ в переменной VK_SERVICE_TOKEN. Использовать его? [Y/n]: ").strip().lower()
+                if use_env in ("", "y", "yes", "д", "да"):
+                    print("Используется сервисный ключ из VK_SERVICE_TOKEN (браузер не запускается).")
+                    return env_token, "api.vk.com"
+
+            token = getpass.getpass("Вставь сервисный ключ доступа (ввод скрыт) и нажми Enter: ").strip()
+            if not token:
+                print("Ключ не введён, попробуй снова.")
+                continue
+            print("Сервисный ключ принят (в файл не сохраняется, браузер не запускается).")
+            return token, "api.vk.com"
+
+        print("Неверный выбор, введи номер пункта.")
 
 
 def resolve_owner_id(screen_name: str, token: str, api_host: str) -> int:
@@ -531,8 +693,12 @@ def download_photos(items: list[dict], save_dir: str):
 
 
 def main():
+    if any(arg in ("--logout", "--clear-session") for arg in sys.argv[1:]):
+        clear_session()
+        return
+
     settings = ask_settings()
-    token, api_host = grab_web_token()
+    token, api_host = get_auth_token(settings)
 
     start = time.time()
     mode = settings["mode"]
