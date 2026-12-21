@@ -124,7 +124,7 @@ def ask_cfg() -> dict:
                 break
             print("   Введи положительное число или нажми Enter.")
         step += 1
-    elif mode in ("album", "wall"):
+    elif mode == "wall":
         while True:
             ans = input(f"{step}. Сколько фото скачать? (число или Enter — все): ").strip()
             if not ans:
@@ -156,3 +156,38 @@ def ask_cfg() -> dict:
     cfg["lim"] = lim
     cfg["rev"] = rev
     return cfg
+
+
+def ask_range(total: int) -> tuple[int, int]:
+    """Спрашивает диапазон фото (с 1 по total включительно)."""
+    print(f"\nВ альбоме всего {total} фото.")
+    print("Формат: Enter — все | '500' — первые 500 | '40000-45000' — диапазон | '40000-' — до конца")
+
+    while True:
+        ans = input("Какие фото скачать?: ").strip()
+        if not ans:
+            return 1, total
+
+        if ans.isdigit():
+            n = int(ans)
+            if 1 <= n <= total:
+                return 1, n
+            print(f"   Введи число от 1 до {total}.")
+            continue
+
+        m = re.fullmatch(r"(\d+)\s*[-:]\s*(\d*)", ans)
+        if m:
+            start = int(m.group(1))
+            end = int(m.group(2)) if m.group(2) else total
+            if start < 1 or start > total:
+                print(f"   Начало должно быть от 1 до {total}.")
+                continue
+            if end < start:
+                print("   Конец диапазона не может быть меньше начала.")
+                continue
+            if end > total:
+                print(f"   Конец больше {total}, обрезаю до {total}.")
+                end = total
+            return start, end
+
+        print("   Неверный формат. Пример: 40000-45000")

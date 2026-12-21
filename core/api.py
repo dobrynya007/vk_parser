@@ -33,26 +33,35 @@ def post_photos(post: dict) -> list[dict]:
     return res
 
 
+def get_album_count(owner_id: int, album_id: str, tok: str, host: str) -> int:
+    """Возвращает общее количество фото в альбоме."""
+    data = vk_api(
+        "photos.get",
+        {"owner_id": owner_id, "album_id": album_id, "count": 1},
+        tok,
+        host,
+    )
+    return data["count"]
+
+
 def get_album(
     owner_id: int,
     album_id: str,
     rev: int,
-    lim: int | None,
+    start: int,
+    end: int,
     tok: str,
     host: str,
 ) -> list[dict]:
-    """Собирает фото альбома через photos.get."""
+    """Собирает фото альбома в диапазоне [start, end] (включительно, с 1)."""
     res = []
     seen = set()
-    offset = 0
+    offset = start - 1
+    target = end - start + 1
     batch = 1000
-    asked = False
 
-    while True:
-        need = min(batch, lim - len(res)) if lim else batch
-        if lim and need <= 0:
-            break
-
+    while offset < end:
+        need = min(batch, end - offset)
         data = vk_api(
             "photos.get",
             {
@@ -67,26 +76,18 @@ def get_album(
         )
         items = data["items"]
         total = data["count"]
-
-        if not asked and lim is None and total > 1000:
-            asked = True
-            ans = input(
-                f"\nВ альбоме {total} фото. Введи лимит (число) или нажми Enter, чтобы скачать все: "
-            ).strip()
-            if ans.isdigit() and int(ans) > 0:
-                lim = int(ans)
+        if not items:
+            break
 
         for item in items:
             pid = str(item["id"])
             if pid not in seen and item.get("sizes"):
                 seen.add(pid)
                 res.append(item)
-                if lim and len(res) >= lim:
-                    break
 
-        print(f"Собрано ссылок: {len(res)} из {total}")
         offset += len(items)
-        if offset >= total or not items or (lim and len(res) >= lim):
+        print(f"Собрано ссылок: {len(res)} из {target} (позиция {offset}/{total})")
+        if offset >= total or offset >= end:
             break
         time.sleep(0.35)
 

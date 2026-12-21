@@ -7,7 +7,7 @@ import requests
 from config import SIZE_PRIO, WORKERS
 
 
-def download(items: list[dict], out_dir: str):
+def download(items: list[dict], out_dir: str, start_idx: int = 1):
     """Скачивает фото в несколько потоков с пропуском дубликатов по photo_id."""
     if not items:
         print("Фотографии для скачивания не найдены.")
@@ -66,9 +66,9 @@ def download(items: list[dict], out_dir: str):
                 else:
                     with lock:
                         fail += 1
-                    print(f"[{i}/{total}] Не удалось скачать после 3 попыток: {err}")
+                    print(f"[фото #{i}] Не удалось скачать после 3 попыток: {err}")
 
     with ThreadPoolExecutor(max_workers=WORKERS) as pool:
-        pool.map(worker, enumerate(items, start=1))
+        pool.map(worker, enumerate(items, start=start_idx))
 
     print(f"Итог: скачано {ok}, пропущено {skip}, ошибок {fail}.")
