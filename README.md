@@ -100,7 +100,7 @@ vk_parser/
 
 1. Клонируйте репозиторий и перейдите в папку проекта:
    ```bash
-   git clone [https://github.com/dobrynya007/vk_parser.git](https://github.com/dobrynya007/vk_parser.git)
+   git clone https://github.com/dobrynya007/vk_parser.git
    cd vk_parser
    ```
 
